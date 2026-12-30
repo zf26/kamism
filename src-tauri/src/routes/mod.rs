@@ -16,3 +16,4 @@ pub mod oauth;
 pub mod oauth_admin;
 pub mod payment_admin;
 pub mod subscription_plan;
+pub mod redeem;

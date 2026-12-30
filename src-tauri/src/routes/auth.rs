@@ -13,8 +13,11 @@ use crate::{
         redis_guard,
     },
 };
+use std::net::SocketAddr;
+
 use axum::{
-    extract::State,
+    extract::{ConnectInfo, State},
+    http::HeaderMap,
     middleware,
     routing::{get, post},
     Json, Router,
@@ -115,6 +118,7 @@ const CAPTCHA_TTL: u64 = 300;
 ///     `register` 里那段校验，两者一起替换即可，前端调用形态不变。
 async fn captcha(State(state): State<AppState>) -> Json<Value> {
     let mut redis = state.redis.clone();
+
     // ⚠️ `ThreadRng` 不是 Send 的（内部用 Rc），一旦跨过下面的 `.await`
     // 整个 future 就不是 Send，axum 会报 `Handler is not satisfied` —— 报错
     // 完全指不到这里。所以用一个块把 rng 关在同步段里，出块即释放。
@@ -241,6 +245,8 @@ async fn send_code(
 
 async fn register(
     State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Json(body): Json<RegisterRequest>,
 ) -> Json<Value> {
     if !body.email.contains('@') {
@@ -264,11 +270,33 @@ async fn register(
     if !body.username.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-') {
         return Json(json!({"success": false, "message": "用户名只能包含字母、数字、下划线和连字符"}));
     }
+    // ── 一次性邮箱拦截 ──────────────────────────────────────────────────
+    // 临时邮箱能正常收信，邮箱验证挡不住；2026-12 的探测账号就是这么进来的。
+    if crate::utils::email_guard::is_disposable(&body.email) {
+        if let Some((_, dom)) = body.email.rsplit_once('@') {
+            tracing::warn!("拒绝注册：一次性邮箱域名 domain={}", dom);
+        }
+        return Json(json!({"success": false, "message": "请使用常用邮箱注册（不支持一次性/临时邮箱）"}));
+    }
+
     if body.code.len() != 6 || !body.code.chars().all(|c| c.is_ascii_digit()) {
         return Json(json!({"success": false, "message": "验证码格式错误"}));
     }
 
     let mut redis = state.redis.clone();
+
+    // ── 单 IP 注册频率上限：24 小时内最多 2 个 ──────────────────────────
+    // nginx 的 10r/m 挡不住「11 分钟注册 3 个」这种节奏。
+    let client_ip = state.trusted_proxies.resolve(&headers, addr);
+    let reg_key = format!("reg:ip:{}", crate::utils::client_ip::bucket_key(client_ip));
+    let reg_count: i64 = redis.get(&reg_key).await.unwrap_or(0_i64);
+    if reg_count >= 2 {
+        tracing::warn!(
+            "拒绝注册：同 IP 24h 注册已达上限 ip={} count={}",
+            client_ip, reg_count
+        );
+        return Json(json!({"success": false, "message": "该网络今日注册次数已达上限，请明天再试"}));
+    }
 
     // ── 人机验证 ────────────────────────────────────────────────────────
     //
@@ -484,6 +512,14 @@ async fn register(
             if let Err(e) = tx.commit().await {
                 tracing::error!("提交注册事务失败: email={} err={}", body.email, e);
                 return Json(json!({"success": false, "message": "注册失败，请稍后重试"}));
+            }
+            // 记录本 IP 的注册次数（24h 滑动窗口用 expire 固定窗口实现）
+            match redis.incr::<_, _, i64>(&reg_key, 1_i64).await {
+                Ok(1) => {
+                    let _: Result<bool, _> = redis.expire(&reg_key, 86_400_i64).await;
+                }
+                Ok(_) => {}
+                Err(e) => tracing::warn!("注册计数写入失败（不影响本次注册）: {}", e),
             }
             Json(json!({"success": true, "message": "注册成功，请登录"}))
         }

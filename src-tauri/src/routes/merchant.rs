@@ -92,7 +92,8 @@ async fn dashboard_stats(
     // ⚠️ 曾用 .unwrap_or_default()：查询失败时仪表盘的卡密状态环形图变空，
     // 商户看到「暂无卡密数据」，会以为卡密从未生成过（实际是统计查询挂了）。
     let card_stats: Vec<(String, i64)> = match sqlx::query_as(
-        "SELECT status, COUNT(*) FROM cards WHERE merchant_id = $1 GROUP BY status",
+        // 与卡密列表同口径：active 但 expires_at 已过的按 expired 统计（DB status 是惰性标记）
+        "SELECT CASE WHEN status = 'active' AND expires_at IS NOT NULL AND expires_at <= NOW() THEN 'expired' ELSE status END AS status, COUNT(*) FROM cards WHERE merchant_id = $1 GROUP BY 1",
     )
     .bind(merchant_id)
     .fetch_all(&state.pool)

@@ -104,6 +104,9 @@ pub struct UpdateNoteRequest {
 pub struct CardQuery {
     pub app_id: Option<Uuid>,
     pub status: Option<String>,
+    /// 到期日期区间过滤（含端点，YYYY-MM-DD）。按北京时间日期比较，与页面上显示的日期一致。
+    pub expire_from: Option<chrono::NaiveDate>,
+    pub expire_to: Option<chrono::NaiveDate>,
     /// 按卡密代码**子串**搜索（大小写不敏感）。
     /// 卡密 code 是加密存储的（`code_encrypted`），SQL 里没法 LIKE ——
     /// 所以带这个参数时走「全量解密 + 内存过滤 + 内存分页」路径（见 list_cards）。
@@ -130,6 +133,7 @@ enum CardStatusFilter {
     Unused,
     Active,
     Expired,
+    Disabled,
 }
 
 impl CardStatusFilter {
@@ -138,6 +142,7 @@ impl CardStatusFilter {
             "unused" => Some(Self::Unused),
             "active" => Some(Self::Active),
             "expired" => Some(Self::Expired),
+            "disabled" => Some(Self::Disabled),
             _ => None, // 非法值 → None，调用方决定「不过滤」还是「报参数错误」
         }
     }
@@ -149,6 +154,7 @@ impl CardStatusFilter {
             Self::Unused => "status = 'unused'",
             Self::Active => "status = 'active' AND (expires_at IS NULL OR expires_at > NOW())",
             Self::Expired => "expires_at IS NOT NULL AND expires_at <= NOW()",
+            Self::Disabled => "status = 'disabled'",
         }
     }
 }
@@ -286,6 +292,8 @@ async fn list_cards(
             exact_sql.push_str(" AND ");
             exact_sql.push_str(f.sql_fragment());
         }
+        // 到期日期区间（$4 起 / $5 止，NULL 时不生效；按北京时间日期比较，和页面显示一致）
+        exact_sql.push_str(" AND ($4::date IS NULL OR (expires_at AT TIME ZONE 'Asia/Shanghai')::date >= $4) AND ($5::date IS NULL OR (expires_at AT TIME ZONE 'Asia/Shanghai')::date <= $5)");
 
         // 卡密按大写字符集生成，但用户可能粘小写。两种大小写各算一次哈希，
         // 命中任意一个即可（去重后最多查 2 次，都是索引查找）。
@@ -304,6 +312,8 @@ async fn list_cards(
                     .bind(merchant_id)
                     .bind(q.app_id)
                     .bind(&code_hash)
+                    .bind(q.expire_from)
+                    .bind(q.expire_to)
                     .fetch_optional(&state.pool)
                     .await;
 
@@ -317,14 +327,16 @@ async fn list_cards(
                                 return db_guard::server_busy();
                             }
                         };
+                        let mut card = Card {
+                            id: r.id, app_id: r.app_id, merchant_id: r.merchant_id,
+                            code, duration_days: r.duration_days, max_devices: r.max_devices,
+                            status: r.status, note: r.note, created_at: r.created_at,
+                            activated_at: r.activated_at, expires_at: r.expires_at,
+                        };
+                        card.status = card.effective_status(); // 惰性过期 → 展示有效状态
                         return Json(json!({
                             "success": true,
-                            "data": [Card {
-                                id: r.id, app_id: r.app_id, merchant_id: r.merchant_id,
-                                code, duration_days: r.duration_days, max_devices: r.max_devices,
-                                status: r.status, note: r.note, created_at: r.created_at,
-                                activated_at: r.activated_at, expires_at: r.expires_at,
-                            }],
+                            "data": [card],
                             "total": 1,
                             "page": 1,
                             "page_size": page_size,
@@ -352,11 +364,14 @@ async fn list_cards(
             filter_sql.push_str(" AND ");
             filter_sql.push_str(f.sql_fragment());
         }
-        filter_sql.push_str(" ORDER BY created_at DESC LIMIT $3");
+        filter_sql.push_str(" AND ($3::date IS NULL OR (expires_at AT TIME ZONE 'Asia/Shanghai')::date >= $3) AND ($4::date IS NULL OR (expires_at AT TIME ZONE 'Asia/Shanghai')::date <= $4)");
+        filter_sql.push_str(" ORDER BY created_at DESC LIMIT $5");
 
         let all: Vec<CardRow> = match sqlx::query_as(&filter_sql)
             .bind(merchant_id)
             .bind(q.app_id)
+            .bind(q.expire_from)
+            .bind(q.expire_to)
             .bind(SEARCH_SCAN_LIMIT + 1)
             .fetch_all(&state.pool)
             .await
@@ -385,12 +400,14 @@ async fn list_cards(
             if !plain.to_lowercase().contains(&card_code_filter) {
                 continue;
             }
-            matched.push(Card {
+            let mut card = Card {
                 id: r.id, app_id: r.app_id, merchant_id: r.merchant_id,
                 code: plain, duration_days: r.duration_days, max_devices: r.max_devices,
                 status: r.status, note: r.note, created_at: r.created_at,
                 activated_at: r.activated_at, expires_at: r.expires_at,
-            });
+            };
+            card.status = card.effective_status(); // 惰性过期 → 展示有效状态
+            matched.push(card);
         }
 
         let total = matched.len() as i64;
@@ -414,27 +431,26 @@ async fn list_cards(
     }
 
     // ── 非搜索路径：SQL 分页（带 COUNT(*) OVER()）──────────────────────────
+    // $4 / $5 / $6 都写成可空条件（WHERE 里 $4::uuid IS NULL OR ...），
+    // 避免「按条件动态跳号」导致 Postgres 无法推断某个占位符类型。
     let mut query_sql = format!(
-        "SELECT {}, COUNT(*) OVER() AS total_count FROM cards WHERE merchant_id = $1",
+        "SELECT {}, COUNT(*) OVER() AS total_count FROM cards WHERE merchant_id = $1 AND ($4::uuid IS NULL OR app_id = $4)",
         CARD_COLS
     );
-    if q.app_id.is_some() {
-        query_sql.push_str(" AND app_id = $4");
-    }
     if let Some(f) = status_filter {
         query_sql.push_str(" AND ");
         query_sql.push_str(f.sql_fragment());
     }
+    query_sql.push_str(" AND ($5::date IS NULL OR (expires_at AT TIME ZONE 'Asia/Shanghai')::date >= $5) AND ($6::date IS NULL OR (expires_at AT TIME ZONE 'Asia/Shanghai')::date <= $6)");
     query_sql.push_str(" ORDER BY created_at DESC LIMIT $2 OFFSET $3");
 
-    let mut row_query = sqlx::query_as::<_, CardWithTotal>(&query_sql)
+    let row_query = sqlx::query_as::<_, CardWithTotal>(&query_sql)
         .bind(merchant_id)
         .bind(page_size)
-        .bind(offset);
-
-    if q.app_id.is_some() {
-        row_query = row_query.bind(q.app_id.unwrap());
-    }
+        .bind(offset)
+        .bind(q.app_id)
+        .bind(q.expire_from)
+        .bind(q.expire_to);
 
     // ⚠️ 曾用 .unwrap_or_default()：数据库故障被压成空列表，卡密列表页
     // 会显示「暂无卡密」且 total=0，商户看到一片空白以为卡密全丢了，
@@ -460,6 +476,7 @@ async fn list_cards(
             Ok(plain) => card.code = plain,
             Err(e) => tracing::warn!("解密卡密 {} 失败: {}", card.id, e),
         }
+        card.status = card.effective_status(); // 惰性过期 → 展示有效状态
     }
 
     Json(json!({
@@ -595,7 +612,8 @@ fn cards_to_csv_chunk(cards: Vec<Card>, encryptor: &Encryptor) -> String {
             Ok(plain) => c.code = plain,
             Err(e) => tracing::warn!("导出时解密卡密 {} 失败，保留密文: {}", c.id, e),
         }
-        let status_label = match c.status.as_str() {
+        let eff_status = c.effective_status();
+        let status_label = match eff_status.as_str() {
             "unused" => "未使用",
             "active" => "使用中",
             "expired" => "已过期",
@@ -932,6 +950,7 @@ async fn get_card(
             Ok(plain) => c.code = plain,
             Err(e) => tracing::warn!("解密卡密 {} 失败: {}", c.id, e),
         }
+        c.status = c.effective_status(); // 惰性过期 → 展示有效状态
     }
 
     match card {
@@ -1042,9 +1061,12 @@ async fn extend_card(
         Err(e) => return db_guard::internal_error("卡密延期", e),
     };
 
+    // 已激活 + 已过期：调整 expires_at；续期后若晚于现在则自动恢复 active（过期卡续期=复活）
     let r2 = sqlx::query(
-        "UPDATE cards SET expires_at = GREATEST(NOW(), expires_at + ($1 || ' days')::INTERVAL)
-         WHERE id = $2 AND status = 'active' AND expires_at IS NOT NULL AND merchant_id = $3"
+        "UPDATE cards
+         SET expires_at = GREATEST(NOW(), expires_at + ($1 || ' days')::INTERVAL),
+             status = CASE WHEN expires_at + ($1 || ' days')::INTERVAL > NOW() THEN 'active' ELSE 'expired' END
+         WHERE id = $2 AND status IN ('active', 'expired') AND expires_at IS NOT NULL AND merchant_id = $3"
     )
     .bind(body.days)
     .bind(id)
@@ -1062,7 +1084,7 @@ async fn extend_card(
         let action = if body.days > 0 { "延期" } else { "缩短" };
         Json(json!({"success": true, "message": format!("已{}{} 天", action, body.days.abs())}))
     } else {
-        Json(json!({"success": false, "message": "卡密不存在或无权限"}))
+        Json(json!({"success": false, "message": "卡密不存在、已禁用或无权限"}))
     }
 }
 
@@ -1174,8 +1196,9 @@ async fn batch_extend_cards(
 
     let r_active = sqlx::query(
         "UPDATE cards
-         SET expires_at = GREATEST(NOW(), expires_at + ($1 || ' days')::INTERVAL)
-         WHERE id = ANY($2) AND status = 'active' AND expires_at IS NOT NULL AND merchant_id = $3"
+         SET expires_at = GREATEST(NOW(), expires_at + ($1 || ' days')::INTERVAL),
+             status = CASE WHEN expires_at + ($1 || ' days')::INTERVAL > NOW() THEN 'active' ELSE 'expired' END
+         WHERE id = ANY($2) AND status IN ('active', 'expired') AND expires_at IS NOT NULL AND merchant_id = $3"
     )
     .bind(body.days)
     .bind(&body.ids)
@@ -1192,7 +1215,7 @@ async fn batch_extend_cards(
     let action = if body.days > 0 { "延期" } else { "缩短" };
     Json(json!({
         "success": true,
-        "message": format!("已{}{}张卡密（未激活 {}，已激活 {}）", action, total, r_unused.rows_affected(), r_active.rows_affected()),
+        "message": format!("已{}{}张卡密（未激活 {}，已激活/已过期 {}）", action, total, r_unused.rows_affected(), r_active.rows_affected()),
         "updated": total,
     }))
 }
@@ -1215,8 +1238,8 @@ async fn card_group_stats(
             max_devices,
             COUNT(*)                                       AS total,
             COUNT(*) FILTER (WHERE status = 'unused')      AS unused,
-            COUNT(*) FILTER (WHERE status = 'active')      AS active,
-            COUNT(*) FILTER (WHERE status = 'expired')     AS expired,
+            COUNT(*) FILTER (WHERE status = 'active' AND (expires_at IS NULL OR expires_at > NOW())) AS active,
+            COUNT(*) FILTER (WHERE status = 'expired' OR (status = 'active' AND expires_at IS NOT NULL AND expires_at <= NOW())) AS expired,
             COUNT(*) FILTER (WHERE status = 'disabled')    AS disabled
          FROM cards
          WHERE merchant_id = $1
@@ -1335,6 +1358,7 @@ mod tests {
         assert_eq!(CardStatusFilter::parse("unused"), Some(CardStatusFilter::Unused));
         assert_eq!(CardStatusFilter::parse("active"), Some(CardStatusFilter::Active));
         assert_eq!(CardStatusFilter::parse("expired"), Some(CardStatusFilter::Expired));
+        assert_eq!(CardStatusFilter::parse("disabled"), Some(CardStatusFilter::Disabled));
         assert_eq!(CardStatusFilter::parse("bogus"), None);
         assert_eq!(CardStatusFilter::parse(""), None);
     }

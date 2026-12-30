@@ -140,26 +140,12 @@ pub async fn start_server() -> anyhow::Result<()> {
     tracing::info!("KMS 初始化成功");
 
     // 客户端 IP 策略：决定限流与 IP 黑名单到底认哪个地址（默认不信任任何代理）
-    //
-    // 漏配这条的后果是「静默降级」而不是报错：限流退化成全站共用一个 IP 桶
-    // （一个客户端打满就把所有人打成 429）、IP 黑名单认不出真实客户端、
-    // 激活记录里的地址一律是反向代理的 127.0.0.1（地图因此永远没有数据）。
-    // 这些现象看起来都像「功能坏了」，很难反查到是一行配置没写，所以用 WARN。
     let trusted_proxies = utils::client_ip::TrustedProxies::from_env();
-    if trusted_proxies.is_empty() {
-        tracing::warn!(
-            "客户端 IP 策略: {}。若部署在 Nginx 等反向代理之后，必须把代理地址写入 \
-             TRUSTED_PROXIES（Nginx 与后端同机用 127.0.0.1，多容器用 compose 的 subnet），\
-             否则限流、IP 黑名单与激活记录里的 IP 全部不可信",
-            trusted_proxies.describe()
-        );
-    } else {
-        tracing::info!(
-            "客户端 IP 策略: {}（TRUSTED_PROXIES={:?}）",
-            trusted_proxies.describe(),
-            env::var("TRUSTED_PROXIES").unwrap_or_default()
-        );
-    }
+    tracing::info!(
+        "客户端 IP 策略: {}（TRUSTED_PROXIES={:?}）",
+        trusted_proxies.describe(),
+        env::var("TRUSTED_PROXIES").unwrap_or_default()
+    );
 
     // 建不出管理员就拒绝启动（理由见 init_admin 的注释）—— 这里**不能**吞掉返回值
     init_admin(&pool).await?;
@@ -255,6 +241,22 @@ pub async fn start_server() -> anyhow::Result<()> {
         }
     });
 
+    // 卡密过期同步：每 10 分钟把「active 但已过 expires_at」的卡密刷成 expired。
+    // DB 的 expired 是惰性标记（只有再次激活失败时才写），不刷的话直接读 status 的
+    // 下游逻辑（如解绑设备会把 active 重置成 unused）会踩「过期卡复活」的坑。
+    let expiry_pool = pool.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(600));
+        loop {
+            interval.tick().await;
+            match workers::card_expiry::expire_cards_once(&expiry_pool).await {
+                Ok(0) => {}
+                Ok(n) => tracing::info!("卡密过期同步: {} 张到期卡密已标记 expired", n),
+                Err(e) => tracing::warn!("卡密过期同步失败: {}", e),
+            }
+        }
+    });
+
     // CORS：生产环境从环境变量读取允许的 origin，开发环境允许 Any
     let allowed_origin = env::var("ALLOWED_ORIGIN").unwrap_or_default();
     let cors = if allowed_origin.is_empty() {
@@ -295,6 +297,7 @@ pub async fn start_server() -> anyhow::Result<()> {
         .merge(routes::oauth_admin::oauth_admin_router(state.clone()))
         .merge(routes::payment_admin::payment_admin_router(state.clone()))
         .merge(routes::subscription_plan::subscription_plan_router(state.clone()))
+        .merge(routes::redeem::redeem_router(state.clone()))
         .layer(axum_middleware::from_fn(middleware::security::security_headers))
         // 响应压缩：gzip / brotli，自动根据客户端 Accept-Encoding 协商
         // 对 JSON 响应压缩率通常 60-80%，显著降低带宽占用和客户端解析时间

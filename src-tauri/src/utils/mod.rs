@@ -1,6 +1,7 @@
 pub mod jwt;
 pub mod card_gen;
 pub mod client_ip;
+pub mod email_guard;
 pub mod db_guard;
 pub mod error;
 pub mod mailer;
