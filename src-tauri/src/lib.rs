@@ -274,7 +274,9 @@ pub async fn start_server() -> anyhow::Result<()> {
             .allow_headers(Any)
     };
 
-    routes::health::init_start_time();
+    // 运行时长持久化：首次启动时间/启动次数存 service_meta（跨重启不归零）
+    let (first_start, boot_count) = routes::health::load_or_init_first_start(&pool).await;
+    routes::health::init_start_time(first_start, boot_count);
 
     let app = axum::Router::new()
         .merge(routes::health::health_router())
