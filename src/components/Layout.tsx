@@ -5,7 +5,7 @@ import { useThemeStore } from '../stores/theme';
 import {
   LayoutDashboard, Package, Key, Activity, Users,
   Settings, LogOut, Shield, X, Bell, Megaphone, Sun, Moon, ShieldAlert, Network, BookOpen, CreditCard, KeyRound, Wallet, Monitor, Search,
-  ScrollText, UserCog
+  ScrollText, UserCog, Ticket
 } from 'lucide-react';
 import appIcon from '../assets/app-icon.png';
 import { merchantMessagesApi } from '../lib/api';
@@ -42,6 +42,7 @@ const adminPlatformNav: NavItem[] = [
   { label: '总览', path: '/admin/dashboard', icon: <LayoutDashboard size={16} /> },
   { label: '商户管理', path: '/admin/merchants', icon: <Users size={16} /> },
   { label: '套餐配置', path: '/admin/plan-configs', icon: <Settings size={16} /> },
+  { label: '兑换码', path: '/admin/redeem-codes', icon: <Ticket size={16} /> },
   { label: 'OAuth2 配置', path: '/admin/oauth', icon: <KeyRound size={16} /> },
   { label: '支付配置', path: '/admin/payment', icon: <Wallet size={16} /> },
   { label: '订单管理', path: '/admin/orders', icon: <Search size={16} /> },
@@ -50,19 +51,35 @@ const adminPlatformNav: NavItem[] = [
   { label: '账号设置', path: '/admin/settings', icon: <UserCog size={16} /> },
 ];
 
-const merchantNav: NavItem[] = [
-  { label: '总览', path: '/dashboard', icon: <LayoutDashboard size={16} /> },
-  { label: '我的应用', path: '/apps', icon: <Package size={16} /> },
-  { label: '卡密管理', path: '/cards', icon: <Key size={16} /> },
-  { label: '激活记录', path: '/activations', icon: <Activity size={16} /> },
-  { label: '升级续费', path: '/upgrade', icon: <CreditCard size={16} /> },
-  { label: '消息中心', path: '/messages', icon: <Bell size={16} /> },
-  { label: '风控管理', path: '/blacklist', icon: <ShieldAlert size={16} /> },
-  { label: '代理管理', path: '/agents',    icon: <Network size={16} /> },
-  { label: 'API 文档',  path: '/api-docs',  icon: <BookOpen size={16} /> },
-  { label: 'APK 加固', path: '/apk-shield', icon: <Shield size={16} /> },
-  { label: 'EXE 加固', path: '/exe-shield', icon: <Monitor size={16} /> },
-  { label: '账号设置', path: '/settings', icon: <Settings size={16} /> },
+// 商户端导航按「核心 / 安全与分发 / 帮助与账户」分组，
+// 避免 12 个平级条目糊成一片，低频入口（加固、代理、风控）归到第二组。
+const merchantNavGroups: { title?: string; items: NavItem[] }[] = [
+  {
+    items: [
+      { label: '总览', path: '/dashboard', icon: <LayoutDashboard size={16} /> },
+      { label: '我的应用', path: '/apps', icon: <Package size={16} /> },
+      { label: '卡密管理', path: '/cards', icon: <Key size={16} /> },
+      { label: '激活记录', path: '/activations', icon: <Activity size={16} /> },
+    ],
+  },
+  {
+    title: '安全与分发',
+    items: [
+      { label: 'APK 加固', path: '/apk-shield', icon: <Shield size={16} /> },
+      { label: 'EXE 加固', path: '/exe-shield', icon: <Monitor size={16} /> },
+      { label: '风控管理', path: '/blacklist', icon: <ShieldAlert size={16} /> },
+      { label: '代理管理', path: '/agents',    icon: <Network size={16} /> },
+    ],
+  },
+  {
+    title: '帮助与账户',
+    items: [
+      { label: 'API 文档',  path: '/api-docs',  icon: <BookOpen size={16} /> },
+      { label: '消息中心', path: '/messages', icon: <Bell size={16} /> },
+      { label: '升级续费', path: '/upgrade', icon: <CreditCard size={16} /> },
+      { label: '账号设置', path: '/settings', icon: <Settings size={16} /> },
+    ],
+  },
 ];
 
 export default function Layout({ children }: { children: React.ReactNode }) {
@@ -146,7 +163,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
     setNoticeQueue(rest);
   };
 
-  const navItems = role === 'admin' ? adminPlatformNav : merchantNav;
+  const navGroups = role === 'admin' ? [{ items: adminPlatformNav }] : merchantNavGroups;
 
   const handleNav = (path: string) => {
     navigate(path);
@@ -188,7 +205,15 @@ export default function Layout({ children }: { children: React.ReactNode }) {
 
       {/* Nav */}
       <nav style={{ flex: 1, padding: '0 12px', overflowY: 'auto' }}>
-        {navItems.map((item) => {
+        {navGroups.map((group, gi) => (
+          <div key={group.title ?? gi}>
+            {group.title && (
+              <div style={{
+                padding: '14px 12px 6px', fontSize: 10, fontWeight: 700, letterSpacing: '0.8px',
+                color: 'var(--text-muted)', textTransform: 'uppercase',
+              }}>{group.title}</div>
+            )}
+            {group.items.map((item) => {
           const active = location.pathname === item.path;
           return (
             <button
@@ -220,6 +245,8 @@ export default function Layout({ children }: { children: React.ReactNode }) {
             </button>
           );
         })}
+          </div>
+        ))}
       </nav>
 
       {/* User info */}

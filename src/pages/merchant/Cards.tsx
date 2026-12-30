@@ -20,6 +20,20 @@ interface Card {
 
 interface App { id: string; app_name: string; }
 
+/** 剩余天数提示：仅对已激活/已过期卡显示；临期（≤3天）橙色、已过期红色 */
+function expiryHint(expiresAt: string | null, status: string): { text: string; color: string } | null {
+  if (!expiresAt || status === 'unused' || status === 'disabled') return null;
+  const ms = new Date(expiresAt).getTime() - Date.now();
+  if (ms <= 0 && status !== 'expired' && status !== 'active') return null;
+  if (ms <= 0) {
+    const over = Math.max(1, Math.ceil(-ms / 86400000));
+    return { text: `已过期 ${over} 天`, color: 'var(--danger)' };
+  }
+  const days = Math.ceil(ms / 86400000);
+  if (days <= 3) return { text: `剩 ${days} 天`, color: 'var(--warning)' };
+  return { text: `剩 ${days} 天`, color: 'var(--text-muted)' };
+}
+
 interface CardGroupStat {
   duration_days: number;
   max_devices: number;
@@ -48,6 +62,8 @@ export default function Cards() {
   const [extendDays, setExtendDays] = useState(30);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [stats, setStats] = useState<CardGroupStat[]>([]);
+  // 顶部状态速览（chips）：由 /cards/stats 汇总而来，加载列表时顺带刷新
+  const [statusCounts, setStatusCounts] = useState({ total: 0, unused: 0, active: 0, expired: 0, disabled: 0 });
   const [statsLoading, setStatsLoading] = useState(false);
   const [editingNote, setEditingNote] = useState<string | null>(null);
   const [noteText, setNoteText] = useState('');
@@ -62,12 +78,24 @@ export default function Cards() {
   // 模糊搜索结果是否被后端的扫描上限截断（见后端 cards::SEARCH_SCAN_LIMIT）
   const [searchTruncated, setSearchTruncated] = useState(false);
   const [filterAppId, setFilterAppId] = useState('');
-  const [filterExpireDate, setFilterExpireDate] = useState('');
+  // 到期日期区间（起/止，走后端 SQL 全量过滤，不再只过滤当前页）
+  const [filterExpireFrom, setFilterExpireFrom] = useState('');
+  const [filterExpireTo, setFilterExpireTo] = useState('');
   // 激活与否过滤：走后端 status 参数（全量过滤，分页总数也正确）。
-  // 取值：'' = 全部，'unused' = 未激活，'active' = 已激活，'expired' = 已过期
+  // 取值：'' = 全部，'unused' = 未激活，'active' = 已激活，'expired' = 已过期，'disabled' = 已禁用
   const [filterStatus, setFilterStatus] = useState('');
   // 搜索词防抖：停止输入 300ms 后才真正触发查询，避免每敲一个字符打一次后端
   const debouncedSearch = useDebouncedValue(searchCode, 300);
+
+  const refreshCounts = () => {
+    cardsApi.stats().then(res => {
+      if (!res.data.success) return;
+      const rows: CardGroupStat[] = res.data.data || [];
+      const sum = (k: 'total' | 'unused' | 'active' | 'expired' | 'disabled') =>
+        rows.reduce((a, r) => a + (r[k] || 0), 0);
+      setStatusCounts({ total: sum('total'), unused: sum('unused'), active: sum('active'), expired: sum('expired'), disabled: sum('disabled') });
+    }).catch(() => {});
+  };
 
   const load = (p = page, ps = pageSize) => {
     setLoading(true);
@@ -79,15 +107,13 @@ export default function Cards() {
       app_id: filterAppId || undefined,
       status: filterStatus || undefined,
       card_code: debouncedSearch || undefined,
+      expire_from: filterExpireFrom || undefined,
+      expire_to: filterExpireTo || undefined,
     }).then(res => {
       if (res.data.success) {
-        let filtered = res.data.data;
-        if (filterExpireDate) {
-          const fd = new Date(filterExpireDate);
-          filtered = filtered.filter((c: Card) => c.expires_at && new Date(c.expires_at).toDateString() === fd.toDateString());
-        }
-        setCards(filtered);
+        setCards(res.data.data);
         setTotal(res.data.total);
+        refreshCounts();
         // 后端对模糊搜索有扫描上限（卡密是加密存储，只能解密后比对）。
         // 超限时必须提示，否则用户会以为"就这几张"，进而以为卡密丢了。
         setSearchTruncated(!!res.data.truncated);
@@ -105,10 +131,16 @@ export default function Cards() {
       .catch(() => toast.error('加载应用列表失败'));
   }, []);
 
+  // 任一过滤条件变化 → 回到第 1 页（否则停在第 N 页可能看到空列表）
+  useEffect(() => {
+    setPage(1);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [debouncedSearch, filterAppId, filterStatus, filterExpireFrom, filterExpireTo]);
+
   useEffect(() => {
     load(page, pageSize);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page, pageSize, debouncedSearch, filterAppId, filterExpireDate, filterStatus]);
+  }, [page, pageSize, debouncedSearch, filterAppId, filterStatus, filterExpireFrom, filterExpireTo]);
 
   const handleGenerate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -263,6 +295,33 @@ export default function Cards() {
         </div>
       </div>
 
+      {/* 状态速览 chips：点击=按该状态筛选（再点一次取消） */}
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 16 }}>
+        {([
+          ['', '全部', statusCounts.total, 'var(--text)'],
+          ['unused', '未使用', statusCounts.unused, 'var(--text-dim)'],
+          ['active', '使用中', statusCounts.active, 'var(--success)'],
+          ['expired', '已过期', statusCounts.expired, 'var(--danger)'],
+          ['disabled', '已禁用', statusCounts.disabled, 'var(--warning)'],
+        ] as [string, string, number, string][]).map(([val, label, n, color]) => {
+          const on = filterStatus === val;
+          return (
+            <button key={val || 'all'} onClick={() => setFilterStatus(on && val ? '' : val)}
+              style={{
+                display: 'inline-flex', alignItems: 'center', gap: 6,
+                padding: '6px 12px', borderRadius: 999, fontSize: 12, fontWeight: 600, cursor: 'pointer',
+                background: on ? 'var(--accent-glow)' : 'var(--bg-card)',
+                border: `1px solid ${on ? 'var(--accent)' : 'var(--border)'}`,
+                color: on ? 'var(--accent)' : 'var(--text-dim)',
+                transition: 'all .15s',
+              }}>
+              {label}
+              <span style={{ color: on ? 'var(--accent)' : color, fontWeight: 700 }}>{n}</span>
+            </button>
+          );
+        })}
+      </div>
+
       {/* 搜索过滤 */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 12, marginBottom: 20 }}>
         <div className="form-group" style={{ margin: 0 }}>
@@ -283,16 +342,21 @@ export default function Cards() {
             <option value="unused">未激活</option>
             <option value="active">已激活</option>
             <option value="expired">已过期</option>
+            <option value="disabled">已禁用</option>
           </select>
         </div>
         <div className="form-group" style={{ margin: 0 }}>
-          <label className="form-label" style={{ fontSize: 12 }}>按到期日期过滤</label>
-          <input type="date" value={filterExpireDate} onChange={e => setFilterExpireDate(e.target.value)} style={{ fontSize: 13 }} />
+          <label className="form-label" style={{ fontSize: 12 }}>到期日 ≥</label>
+          <input type="date" value={filterExpireFrom} onChange={e => setFilterExpireFrom(e.target.value)} style={{ fontSize: 13 }} />
         </div>
-        {(searchCode || filterAppId || filterExpireDate || filterStatus) && (
+        <div className="form-group" style={{ margin: 0 }}>
+          <label className="form-label" style={{ fontSize: 12 }}>到期日 ≤</label>
+          <input type="date" value={filterExpireTo} onChange={e => setFilterExpireTo(e.target.value)} style={{ fontSize: 13 }} />
+        </div>
+        {(searchCode || filterAppId || filterExpireFrom || filterExpireTo || filterStatus) && (
           <div style={{ display: 'flex', alignItems: 'flex-end' }}>
             <button className="btn btn-ghost" style={{ fontSize: 12 }}
-              onClick={() => { setSearchCode(''); setFilterAppId(''); setFilterExpireDate(''); setFilterStatus(''); }}>
+              onClick={() => { setSearchCode(''); setFilterAppId(''); setFilterExpireFrom(''); setFilterExpireTo(''); setFilterStatus(''); }}>
               清除过滤
             </button>
           </div>
@@ -349,7 +413,13 @@ export default function Cards() {
                 <td>{card.duration_days} 天</td>
                 <td>{card.max_devices} 台</td>
                 <td><span className={`badge badge-${card.status}`}>{statusLabel[card.status]}</span></td>
-                <td>{card.expires_at ? new Date(card.expires_at).toLocaleDateString('zh-CN') : '—'}</td>
+                <td>
+                  {card.expires_at ? new Date(card.expires_at).toLocaleDateString('zh-CN') : '—'}
+                  {(() => {
+                    const h = expiryHint(card.expires_at, card.status);
+                    return h ? <div style={{ fontSize: 11, fontWeight: 600, color: h.color, marginTop: 2 }}>{h.text}</div> : null;
+                  })()}
+                </td>
                 <td style={{ maxWidth: 140 }}>
                   {editingNote === card.id ? (
                     <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
@@ -375,7 +445,7 @@ export default function Cards() {
                 </td>
                 <td>
                   <div style={{ display: 'flex', gap: 6 }}>
-                    {(card.status === 'unused' || card.status === 'active') && (
+                    {(card.status === 'unused' || card.status === 'active' || card.status === 'expired') && (
                       <>
                         <button className="btn btn-sm btn-ghost" title="续期"
                           onClick={() => { setShowSingleExtend(card.id); setSingleExtendDays(30); }}>
@@ -488,7 +558,7 @@ export default function Cards() {
             <h2 className="modal-title">批量调整有效期</h2>
             <p style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 16 }}>
               已选 <strong style={{ color: 'var(--accent)' }}>{selectedIds.length}</strong> 张卡密。
-              正数延期，负数缩短（已激活卡密缩短后不早于当前时间）。
+              正数延期，负数缩短。已过期卡密延期后自动恢复「使用中」；已激活卡密缩短后不早于当前时间。
             </p>
             <div className="form-group">
               <label className="form-label">调整天数</label>
@@ -512,7 +582,7 @@ export default function Cards() {
           <div className="modal" style={{ maxWidth: 360 }} onClick={e => e.stopPropagation()}>
             <h2 className="modal-title">卡密续期</h2>
             <p style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 16 }}>
-              正数延期，负数缩短。已激活卡密缩短后不早于当前时间。
+              正数延期，负数缩短。已过期卡密延期后自动恢复「使用中」；已激活卡密缩短后不早于当前时间。
             </p>
             <div className="form-group">
               <label className="form-label">调整天数</label>

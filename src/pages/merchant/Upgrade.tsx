@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuthStore } from '../../stores/auth';
-import { paymentsApi, plansApi } from '../../lib/api';
+import { paymentsApi, plansApi, redeemApi } from '../../lib/api';
 import toast from 'react-hot-toast';
 import { CreditCard, CheckCircle, XCircle, Clock, RefreshCw, ChevronLeft, ChevronRight } from 'lucide-react';
 
@@ -89,6 +89,35 @@ export default function Upgrade() {
   };
 
   useEffect(() => { fetchOrders(1); }, []);
+
+  // ── PRO 兑换码 ──
+  const [redeemCode, setRedeemCode] = useState('');
+  const [redeeming, setRedeeming] = useState(false);
+  const handleRedeem = async () => {
+    const code = redeemCode.trim();
+    if (!code) { toast.error('请输入兑换码'); return; }
+    setRedeeming(true);
+    try {
+      const res = await redeemApi.redeem(code);
+      if (res.data.success) {
+        toast.success(res.data.message || '兑换成功');
+        const { user: cu } = useAuthStore.getState();
+        if (cu) {
+          updateUser({
+            plan: 'pro',
+            plan_expires_at: res.data.data?.plan_expires_at ?? cu.plan_expires_at ?? null,
+          });
+        }
+        setRedeemCode('');
+      } else {
+        toast.error(res.data.message || '兑换失败');
+      }
+    } catch (err: any) {
+      toast.error(err?.response?.data?.message ?? '兑换失败，请检查兑换码');
+    } finally {
+      setRedeeming(false);
+    }
+  };
 
   // 轮询 timer
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -217,6 +246,35 @@ export default function Upgrade() {
               : <span>解锁无限应用、无限卡密、无限制设备绑定</span>
             }
           </p>
+        </div>
+      </div>
+
+      {/* 兑换码开通（无在线支付渠道时人工发放） */}
+      <div style={{
+        background: 'var(--bg-card)', borderRadius: 16,
+        border: '1px solid var(--border)', padding: '20px 24px', marginBottom: 20,
+      }}>
+        <h3 style={{ fontSize: 15, fontWeight: 700, marginBottom: 6 }}>兑换码开通</h3>
+        <p style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 14 }}>
+          没有在线支付？购买兑换码后在此输入，即可开通或延长专业版时长。
+        </p>
+        <div style={{ display: 'flex', gap: 10 }}>
+          <input
+            value={redeemCode}
+            onChange={(e) => setRedeemCode(e.target.value.toUpperCase())}
+            onKeyDown={(e) => { if (e.key === 'Enter') handleRedeem(); }}
+            placeholder="KMPRO-XXXX-XXXX-XXXX"
+            style={{ flex: 1, letterSpacing: 1, fontFamily: 'monospace' }}
+            autoComplete="off"
+          />
+          <button
+            className="btn btn-primary"
+            style={{ whiteSpace: 'nowrap' }}
+            onClick={handleRedeem}
+            disabled={redeeming || !redeemCode.trim()}
+          >
+            {redeeming ? <><span className="spinner" /> 兑换中…</> : '兑换'}
+          </button>
         </div>
       </div>
 

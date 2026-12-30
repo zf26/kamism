@@ -1,5 +1,5 @@
 import { useEffect, useState, useRef } from 'react';
-import { exeShieldApi, appsApi } from '../../lib/api';
+import { exeShieldApi, appsApi, shieldDownloadUrl } from '../../lib/api';
 import { useAuthStore } from '../../stores/auth';
 import { Upload, RefreshCw, Download, Clock, CheckCircle2, XCircle, Loader2, Package, Monitor, Heart } from 'lucide-react';
 import toast from 'react-hot-toast';
@@ -38,6 +38,7 @@ export default function ExeShield() {
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<string>('');
+  const [uploadPct, setUploadPct] = useState<number | null>(null);
   const [healthLoading, setHealthLoading] = useState(false);
   const [healthStatus, setHealthStatus] = useState<'ok' | 'error' | null>(null);
   const [page, setPage] = useState(1);
@@ -115,6 +116,7 @@ export default function ExeShield() {
 
     setUploading(true);
     setUploadProgress('正在上传...');
+    setUploadPct(0);
 
     try {
       await exeShieldApi.upload(
@@ -125,6 +127,10 @@ export default function ExeShield() {
         selectedFile.name,
         windowTitle.trim() || undefined,
         windowHint.trim() || undefined,
+        (pct) => {
+          setUploadPct(pct);
+          setUploadProgress(pct >= 100 ? '上传完成，正在加固...' : `正在上传 ${pct}%`);
+        },
       );
       toast.success('上传成功，加固任务已创建');
       setSelectedFile(null);
@@ -137,6 +143,7 @@ export default function ExeShield() {
     } finally {
       setUploading(false);
       setUploadProgress('');
+      setUploadPct(null);
     }
   };
 
@@ -167,20 +174,16 @@ export default function ExeShield() {
   }, []); // 空依赖，只在挂载时启动，通过 ref 读取最新 jobs
 
   // 下载
-  const handleDownload = async (job: Job) => {
-    try {
-      const res = await exeShieldApi.download(job.job_id);
-      const blob = res.data;
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${job.job_id}_protected.exe`;
-      a.click();
-      URL.revokeObjectURL(url);
-      toast.success('下载成功');
-    } catch (err: any) {
-      toast.error(err?.response?.data?.message ?? '下载失败');
-    }
+  // 下载：直链交给浏览器原生下载器（有进度条 / 可暂停 / 进下载栏）
+  const handleDownload = (job: Job) => {
+    const a = document.createElement('a');
+    a.href = shieldDownloadUrl('exe', job.job_id);
+    a.download = `${job.job_id}_protected.exe`;
+    a.rel = 'noopener';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    toast.success('已开始下载，请查看浏览器下载栏');
   };
 
   const handlePageSize = (ps: number) => { setPage(1); setPageSize(ps); };
@@ -266,6 +269,17 @@ export default function ExeShield() {
               加固仅支持在本地运行，请不要将加固后的 EXE 上传到任何网站或服务器
             </span>
           </div>
+          {uploading && (
+            <div style={{ marginTop: 12 }}>
+              <div className="kms-progress">
+                <i style={{ width: `${uploadPct ?? 0}%` }} />
+              </div>
+              <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 6, display: 'flex', justifyContent: 'space-between' }}>
+                <span>{uploadProgress || '正在上传...'}</span>
+                <span>{uploadPct ?? 0}%</span>
+              </div>
+            </div>
+          )}
         </form>
       </div>
 
@@ -365,9 +379,14 @@ export default function ExeShield() {
                         查看错误
                       </button>
                     ) : (
-                      <span style={{ fontSize: 12, color: 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                        <Loader2 size={12} className="spin" /> 处理中
-                      </span>
+                      <div style={{ minWidth: 88 }}>
+                        <span style={{ fontSize: 12, color: 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                          <Loader2 size={12} className="spin" /> 处理中
+                        </span>
+                        <div className="kms-progress indeterminate" style={{ marginTop: 6, height: 4 }}>
+                          <i />
+                        </div>
+                      </div>
                     )}
                   </td>
                 </tr>

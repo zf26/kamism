@@ -1,5 +1,5 @@
 import { useEffect, useState, useRef } from 'react';
-import { apkShieldApi, appsApi } from '../../lib/api';
+import { apkShieldApi, appsApi, shieldDownloadUrl } from '../../lib/api';
 import { useAuthStore } from '../../stores/auth';
 import { Upload, RefreshCw, Download, Clock, CheckCircle2, XCircle, Loader2, Package, Heart } from 'lucide-react';
 import toast from 'react-hot-toast';
@@ -38,6 +38,7 @@ export default function ApkShield() {
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<string>('');
+  const [uploadPct, setUploadPct] = useState<number | null>(null);
   const [healthLoading, setHealthLoading] = useState(false);
   const [healthStatus, setHealthStatus] = useState<'ok' | 'error' | null>(null);
   const [page, setPage] = useState(1);
@@ -111,11 +112,15 @@ export default function ApkShield() {
 
     setUploading(true);
     setUploadProgress('正在上传...');
+    setUploadPct(0);
 
     try {
       const apiKey = user?.api_key;
       if (!apiKey) { toast.error('无法获取 API Key，请重新登录'); return; }
-      await apkShieldApi.upload(selectedFile, selectedAppId, merchantId, apiKey, selectedFile.name);
+      await apkShieldApi.upload(selectedFile, selectedAppId, merchantId, apiKey, selectedFile.name, (pct) => {
+        setUploadPct(pct);
+        setUploadProgress(pct >= 100 ? '上传完成，正在加固...' : `正在上传 ${pct}%`);
+      });
       toast.success('上传成功，加固任务已创建');
       setSelectedFile(null);
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -127,6 +132,7 @@ export default function ApkShield() {
     } finally {
       setUploading(false);
       setUploadProgress('');
+      setUploadPct(null);
     }
   };
 
@@ -156,21 +162,16 @@ export default function ApkShield() {
     return () => clearInterval(interval);
   }, []); // 空依赖，只在挂载时启动，通过 ref 读取最新 jobs
 
-  // 下载
-  const handleDownload = async (job: Job) => {
-    try {
-      const res = await apkShieldApi.download(job.job_id);
-      const blob = res.data;
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${job.job_id}_protected.apk`;
-      a.click();
-      URL.revokeObjectURL(url);
-      toast.success('下载成功');
-    } catch (err: any) {
-      toast.error(err?.response?.data?.message ?? '下载失败');
-    }
+  // 下载：直链交给浏览器原生下载器（有进度条 / 可暂停 / 进下载栏）
+  const handleDownload = (job: Job) => {
+    const a = document.createElement('a');
+    a.href = shieldDownloadUrl('apk', job.job_id);
+    a.download = `${job.job_id}_protected.apk`;
+    a.rel = 'noopener';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    toast.success('已开始下载，请查看浏览器下载栏');
   };
 
   const handlePageSize = (ps: number) => { setPage(1); setPageSize(ps); };
@@ -255,6 +256,17 @@ export default function ApkShield() {
               加固后会覆盖原签名，请使用自己的签名重新签名，或直接分发加固包
             </span>
           </div>
+          {uploading && (
+            <div style={{ marginTop: 12 }}>
+              <div className="kms-progress">
+                <i style={{ width: `${uploadPct ?? 0}%` }} />
+              </div>
+              <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 6, display: 'flex', justifyContent: 'space-between' }}>
+                <span>{uploadProgress || '正在上传...'}</span>
+                <span>{uploadPct ?? 0}%</span>
+              </div>
+            </div>
+          )}
         </form>
       </div>
 
@@ -354,9 +366,14 @@ export default function ApkShield() {
                         查看错误
                       </button>
                     ) : (
-                      <span style={{ fontSize: 12, color: 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                        <Loader2 size={12} className="spin" /> 处理中
-                      </span>
+                      <div style={{ minWidth: 88 }}>
+                        <span style={{ fontSize: 12, color: 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                          <Loader2 size={12} className="spin" /> 处理中
+                        </span>
+                        <div className="kms-progress indeterminate" style={{ marginTop: 6, height: 4 }}>
+                          <i />
+                        </div>
+                      </div>
                     )}
                   </td>
                 </tr>

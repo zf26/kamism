@@ -17,6 +17,7 @@ applyStoredTheme();
 const AdminDashboard    = lazy(() => import('./pages/admin/Dashboard'));
 const Merchants         = lazy(() => import('./pages/admin/Merchants'));
 const PlanConfigs       = lazy(() => import('./pages/admin/PlanConfigs'));
+const RedeemCodes       = lazy(() => import('./pages/admin/RedeemCodes'));
 const AdminMessages     = lazy(() => import('./pages/admin/Messages'));
 const OAuthSettings     = lazy(() => import('./pages/admin/OAuthSettings'));
 const PaymentSettings   = lazy(() => import('./pages/admin/PaymentSettings'));
@@ -88,6 +89,7 @@ function AppRoutes() {
           {/* /admin/api-docs 已移除：它依赖的 admins.api_key 列从未存在，且没有菜单入口 */}
           <Route path="/admin/merchants"    element={<RequireAuth role="admin"><Layout><Merchants         key={pageKey} /></Layout></RequireAuth>} />
           <Route path="/admin/plan-configs" element={<RequireAuth role="admin"><Layout><PlanConfigs       key={pageKey} /></Layout></RequireAuth>} />
+          <Route path="/admin/redeem-codes"  element={<RequireAuth role="admin"><Layout><RedeemCodes       key={pageKey} /></Layout></RequireAuth>} />
           <Route path="/admin/messages"     element={<RequireAuth role="admin"><Layout><AdminMessages     key={pageKey} /></Layout></RequireAuth>} />
           <Route path="/admin/oauth"        element={<RequireAuth role="admin"><Layout><OAuthSettings     key={pageKey} /></Layout></RequireAuth>} />
           <Route path="/admin/payment"       element={<RequireAuth role="admin"><Layout><PaymentSettings   key={pageKey} /></Layout></RequireAuth>} />

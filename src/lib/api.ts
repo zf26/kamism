@@ -359,7 +359,7 @@ export const appsApi = {
 
 // ─── Cards ──────────────────────────────────────────
 export const cardsApi = {
-  list: (params?: { app_id?: string; status?: string; card_code?: string; page?: number; page_size?: number }) =>
+  list: (params?: { app_id?: string; status?: string; card_code?: string; expire_from?: string; expire_to?: string; page?: number; page_size?: number }) =>
     api.get('/cards', { params }),
   exportCsv: (params?: { app_id?: string; status?: string }) =>
     api.get('/cards/export', { params, responseType: 'blob' }),
@@ -523,6 +523,18 @@ export const paymentsApi = {
     api.post('/pay/auth/cancel', data),
 };
 
+// ─── PRO 兑换码 ────────────────────────────────────────
+export const redeemApi = {
+  // 商户：用兑换码开通/延长专业版
+  redeem: (code: string) => api.post('/redeem', { code }),
+  // 管理端：批量生成 / 列表 / 作废
+  generate: (data: { days: number; count?: number; note?: string }) =>
+    api.post('/admin/redeem-codes', data),
+  list: (params?: { status?: string; limit?: number }) =>
+    api.get('/admin/redeem-codes', { params }),
+  revoke: (code: string) => api.post('/admin/redeem-codes/revoke', { code }),
+};
+
 // ─── Subscription Plans ────────────────────────────────
 export const plansApi = {
   list: (params?: { enabled_only?: boolean }) =>
@@ -553,9 +565,16 @@ export const plansApi = {
   remove: (id: string) => api.delete(`/admin/subscription-plans/${id}`),
 };
 
+// 直链下载地址：直接交给浏览器下载器（有进度条/可断点/进下载栏）
+// 后端已设 Content-Disposition: attachment，点开即下载
+export const shieldDownloadUrl = (kind: 'apk' | 'exe', jobId: string): string =>
+  kind === 'exe'
+    ? `${SHIELD_URL}/exe/download/${jobId}`
+    : `${SHIELD_URL}/download/${jobId}`;
+
 // ─── APK Shield ─────────────────────────────────────────
 export const apkShieldApi = {
-  upload: (file: File, appId: string, merchantId: string, apiKey: string, appName?: string) => {
+  upload: (file: File, appId: string, merchantId: string, apiKey: string, appName?: string, onProgress?: (pct: number) => void) => {
     const form = new FormData();
     form.append('apk', file);
     return shieldApi.post('/upload', form, {
@@ -566,6 +585,9 @@ export const apkShieldApi = {
         ...(appName && { app_name: appName }),
       },
       headers: { 'Content-Type': 'multipart/form-data' },
+      onUploadProgress: (e) => {
+        if (onProgress && e.total) onProgress(Math.min(100, Math.round((e.loaded / e.total) * 100)));
+      },
     });
   },
   health: () =>
@@ -580,7 +602,7 @@ export const apkShieldApi = {
 
 // ─── EXE Shield ─────────────────────────────────────────
 export const exeShieldApi = {
-  upload: (file: File, appId: string, merchantId: string, apiKey: string, appName?: string, windowTitle?: string, windowHint?: string) => {
+  upload: (file: File, appId: string, merchantId: string, apiKey: string, appName?: string, windowTitle?: string, windowHint?: string, onProgress?: (pct: number) => void) => {
     return shieldApi.post('/exe/upload', file, {
       params: {
         app_id: appId,
@@ -591,6 +613,9 @@ export const exeShieldApi = {
         ...(windowHint && { window_hint: windowHint }),
       },
       headers: { 'Content-Type': 'application/octet-stream' },
+      onUploadProgress: (e) => {
+        if (onProgress && e.total) onProgress(Math.min(100, Math.round((e.loaded / e.total) * 100)));
+      },
     });
   },
   health: () =>

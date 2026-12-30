@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { merchantApi } from '../../lib/api';
-import { Key, Activity, Package, Monitor } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { merchantApi, appsApi } from '../../lib/api';
+import { Key, Activity, Package, Monitor, CheckCircle2, Circle, ArrowRight } from 'lucide-react';
 import {
   ResponsiveContainer,
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip,
@@ -44,6 +45,8 @@ export default function MerchantDashboard() {
   });
   const [loading, setLoading] = useState(true);
   const [range, setRange] = useState<Range>('week');
+  const [appCount, setAppCount] = useState<number | null>(null);
+  const navigate = useNavigate();
   const { theme } = useThemeStore();
 
   const axisColor = theme === 'dark' ? '#55556a' : '#8888a0';
@@ -51,6 +54,10 @@ export default function MerchantDashboard() {
   const tooltipBg = theme === 'dark' ? '#111118' : '#ffffff';
   const tooltipBorder = theme === 'dark' ? '#2a2a3e' : '#c8c8da';
   const tooltipText = theme === 'dark' ? '#e8e8f0' : '#18181f';
+
+  useEffect(() => {
+    appsApi.list().then(res => { if (res.data.success) setAppCount((res.data.data || []).length); }).catch(() => {});
+  }, []);
 
   useEffect(() => {
     setLoading(true);
@@ -64,6 +71,15 @@ export default function MerchantDashboard() {
   const activeCards = stats.card_stats.find(c => c.status === 'active')?.count ?? 0;
   const totalActivations = stats.activation_trend.reduce((s, c) => s + c.count, 0);
   const totalDevices = stats.device_dist.reduce((s, c) => s + c.count, 0);
+
+  // 常驻上手清单：已完成 / 未完成由真实数据推导，全部完成后整卡消失
+  const activatedEver = (activeCards ?? 0) + (stats.card_stats.find(c => c.status === 'expired')?.count ?? 0);
+  const setupSteps = [
+    { label: '创建应用', desc: '拿到 API Key 接入你的软件', done: (appCount ?? 0) > 0, to: '/apps' },
+    { label: '生成一批卡密', desc: '按有效期和设备数批量生成', done: totalCards > 0, to: '/cards' },
+    { label: '完成首次激活', desc: '按 API 文档示例验证卡密可用', done: activatedEver > 0, to: '/api-docs' },
+  ];
+  const setupDone = setupSteps.filter(s => s.done).length;
 
   const summaryCards = [
     { label: '卡密总数', value: totalCards, icon: <Key size={18} />, color: 'var(--accent)' },
@@ -88,6 +104,37 @@ export default function MerchantDashboard() {
           <p className="page-subtitle">欢迎使用 KamiSM 卡密管理平台</p>
         </div>
       </div>
+
+      {/* 常驻上手清单（全部完成自动隐藏） */}
+      {!loading && appCount !== null && setupDone < setupSteps.length && (
+        <div className="card" style={{ marginBottom: 20, padding: '16px 20px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
+            <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--text)' }}>快速上手</div>
+            <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>{setupDone} / {setupSteps.length} 已完成</span>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: 10 }}>
+            {setupSteps.map(st => (
+              <button key={st.label} onClick={() => navigate(st.to)}
+                style={{
+                  display: 'flex', alignItems: 'center', gap: 10, textAlign: 'left', cursor: 'pointer',
+                  padding: '10px 12px', borderRadius: 10,
+                  background: st.done ? 'rgba(52,211,153,0.08)' : 'var(--bg-hover)',
+                  border: `1px solid ${st.done ? 'rgba(52,211,153,0.35)' : 'var(--border)'}`,
+                }}>
+                {st.done
+                  ? <CheckCircle2 size={18} color="var(--success)" />
+                  : <Circle size={18} color="var(--text-muted)" />}
+                <span style={{ flex: 1, minWidth: 0 }}>
+                  <span style={{ display: 'block', fontSize: 13, fontWeight: 600, color: 'var(--text)',
+                    textDecoration: st.done ? 'line-through' : 'none', opacity: st.done ? 0.7 : 1 }}>{st.label}</span>
+                  <span style={{ display: 'block', fontSize: 11, color: 'var(--text-muted)' }}>{st.desc}</span>
+                </span>
+                {!st.done && <ArrowRight size={14} color="var(--accent)" />}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* 概要数据 */}
       <div className="stats-grid">

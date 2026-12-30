@@ -476,3 +476,26 @@ tbody tr:hover { background: var(--bg-hover); }
 @media (min-width: 1280px) {
   .stats-grid { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
 }
+
+/* ── 上传/加固进度条（APK/EXE 加固页）──────────────────────────── */
+.kms-progress {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+}
+.kms-progress > i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.2s ease;
+}
+.kms-progress.indeterminate > i {
+  width: 40%;
+  animation: kmsIndeterminate 1.1s ease-in-out infinite;
+}
+@keyframes kmsIndeterminate {
+  0%   { transform: translateX(-100%); }
+  100% { transform: translateX(250%); }
+}
